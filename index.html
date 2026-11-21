@@ -40,7 +40,7 @@ textarea{resize:vertical;min-height:64px}
 .opts{display:flex;gap:6px;margin:7px 0 0 28px;flex-wrap:wrap}
 .chip{border:1.5px solid var(--line);background:#fff;border-radius:20px;padding:5px 11px;font:500 13px system-ui,sans-serif;color:var(--mut)}
 .chip.on{border-color:transparent;color:#fff}
-.chip.spice.on{background:#d9372e}.chip.pop.on{background:var(--r)}.chip.chef.on{background:#7a4bc2}.chip.new.on{background:#1f5c12}
+.chip.spice.on{background:#d9372e}.chip.pop.on{background:var(--r)}.chip.chef.on{background:#7a4bc2}.chip.new.on{background:#1f5c12}.chip.hl.on{background:#c4161c}
 .warn{color:#b3261e;font-size:12.5px;margin:5px 0 0 28px}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:12px;padding:12px 16px;font:600 16px system-ui,sans-serif;background:#e6eedd;color:var(--ink)}
 .btn.pri{background:var(--o);color:#fff}
@@ -204,6 +204,17 @@ input[type=range]{width:100%;accent-color:var(--o)}
   <div class="bar" style="margin-top:12px"><button class="btn" id="cropCancel">Cancel</button><button class="btn pri" id="cropOk">Use photo</button></div>
 </div></div>
 
+<!-- photo source chooser -->
+<div class="modal" id="srcModal"><div class="sheet">
+  <h3 id="srcTitle">Choose a photo from</h3>
+  <div style="display:grid;gap:10px">
+    <button class="btn full" id="srcPhotos">🖼️ Photos / Gallery</button>
+    <button class="btn full" id="srcFiles">📁 Files (Downloads & other folders)</button>
+    <button class="btn full" id="srcCancel" style="background:transparent">Cancel</button>
+  </div>
+  <p class="hint">If a picture doesn't show up under Photos, use Files. It lets you browse every folder, including Downloads.</p>
+</div></div>
+
 <!-- confirm -->
 <div class="modal" id="askModal"><div class="sheet">
   <h3 id="askTitle"></h3><p id="askText" style="margin:0 0 14px"></p>
@@ -211,7 +222,7 @@ input[type=range]{width:100%;accent-color:var(--o)}
 </div></div>
 
 <input type="file" id="photoFile" accept="image/*" hidden>
-<input type="file" id="assetFile" accept="image/*" hidden>
+<input type="file" id="photoFileAny" accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif" hidden>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -399,6 +410,7 @@ function rowHTML(i,withPhoto){
       <button class="chip pop">Popular</button>
       <button class="chip new">New</button>
       <button class="chip chef">Chef's choice</button>
+      <button class="chip hl">Highlight</button>
     </div>
     <div class="warn" hidden></div>
   </div>`;
@@ -419,6 +431,7 @@ function wireRow(row,sec){
   row.querySelector(".pop").onclick=e=>{ e.currentTarget.classList.toggle("on"); saveDraft(); };
   row.querySelector(".chef").onclick=e=>{ e.currentTarget.classList.toggle("on"); saveDraft(); };
   row.querySelector(".new").onclick=e=>{ e.currentTarget.classList.toggle("on"); saveDraft(); };
+  row.querySelector(".hl").onclick=e=>{ e.currentTarget.classList.toggle("on"); saveDraft(); };
   const th=row.querySelector(".thumb");
   if(th) th.onclick=async()=>{
     const name=tidy(inp.value); if(!name){toast("Type the dish name first");inp.focus();return}
@@ -438,13 +451,13 @@ function updateRowStatus(row){
 }
 function readForm(){
   const m={date:$("#date").value, quote:$("#quote").value.trim(), stickers:{milk:$("#stMilk").checked,home:$("#stHome").checked,fresh:$("#stFresh").checked}};
-  for(const sec of ["lunch","dinner"]) m[sec]=[...document.querySelectorAll(`#${sec}Card .row`)].map(r=>({name:tidy(r.querySelector(".dn").value),spice:+r.querySelector(".spice").dataset.s,popular:r.querySelector(".pop").classList.contains("on"),isNew:r.querySelector(".new").classList.contains("on"),chef:r.querySelector(".chef").classList.contains("on")}));
+  for(const sec of ["lunch","dinner"]) m[sec]=[...document.querySelectorAll(`#${sec}Card .row`)].map(r=>({name:tidy(r.querySelector(".dn").value),spice:+r.querySelector(".spice").dataset.s,popular:r.querySelector(".pop").classList.contains("on"),isNew:r.querySelector(".new").classList.contains("on"),hl:r.querySelector(".hl").classList.contains("on"),chef:r.querySelector(".chef").classList.contains("on")}));
   return m;
 }
 function fillForm(m){
   for(const sec of ["lunch","dinner"]){
     const rows=document.querySelectorAll(`#${sec}Card .row`);
-    rows.forEach((r,i)=>{ const it=(m[sec]&&m[sec][i])||{name:"",spice:0,popular:false,chef:false}; r.querySelector(".dn").value=it.name||""; setSpice(r,it.spice||0); r.querySelector(".pop").classList.toggle("on",!!it.popular); r.querySelector(".chef").classList.toggle("on",!!it.chef); r.querySelector(".new").classList.toggle("on",!!it.isNew && m.day===todayISO()); updateRowStatus(r); });
+    rows.forEach((r,i)=>{ const it=(m[sec]&&m[sec][i])||{name:"",spice:0,popular:false,chef:false}; r.querySelector(".dn").value=it.name||""; setSpice(r,it.spice||0); r.querySelector(".pop").classList.toggle("on",!!it.popular); r.querySelector(".chef").classList.toggle("on",!!it.chef); r.querySelector(".hl").classList.toggle("on",!!it.hl); r.querySelector(".new").classList.toggle("on",!!it.isNew && m.day===todayISO()); updateRowStatus(r); });
   }
   const st=m.stickers||{}; $("#stMilk").checked=st.milk!==false; $("#stHome").checked=st.home!==false; $("#stFresh").checked=st.fresh!==false;
 }
@@ -482,12 +495,25 @@ function drawRow(ctx,it,cy){
   let size=L.nameSize; const iw=iconsWidth(ctx,it); const maxW=L.maxRowRight-L.nameX-iw;
   ctx.font=`${size}px ${F.dish}`; let tw=ctx.measureText(it.name).width;
   while(tw>maxW && size>40){ size-=2; ctx.font=`${size}px ${F.dish}`; tw=ctx.measureText(it.name).width; }
+  if(it.hl) drawUnderline(ctx,L.nameX-8,L.nameX+tw+10,cy+4+size*0.52);
   ctx.fillStyle="#2b2723"; ctx.textAlign="left"; ctx.textBaseline="middle"; ctx.fillText(it.name,L.nameX,cy+4);
   let x=L.nameX+tw;
   if(it.spice>0){ x+=12; drawChili(ctx,x,cy,74); if(it.spice>1){ drawChili(ctx,x+24,cy,74); x+=24;} x+=30; }
   for(const k of ["popular","isNew"]) if(it[k]){ x+=8; x+=drawBadge(ctx,...BADGE[k],x,cy-4); }
   if(it.chef){ const im=assetImgs.chefsmall, h=84, w=h*im.width/im.height; x+=8; ctx.drawImage(im,x,cy-h/2-6,w,h); x+=w; }
-  return {x:L.nameX-10, y:cy-56, w:x-L.nameX+30, h:112};
+  return {x:L.nameX-10, y:cy-56, w:Math.max(x-L.nameX+30, it.hl?tw+30:0), h:it.hl?120:112};
+}
+function drawUnderline(ctx,x0,x1,y){
+  // Thick red hand-drawn swoosh: tapered ends, gentle wave, slight lift at the end.
+  const N=48, len=x1-x0, top=[], bot=[];
+  for(let i=0;i<=N;i++){
+    const t=i/N, x=x0+len*t;
+    const cy=y + 5*Math.sin(Math.PI*2*t*0.9+0.4) - 10*Math.pow(t,3) + 3*t;
+    const th=5 + 14*Math.pow(Math.sin(Math.PI*Math.min(1,t*1.08)),0.55);
+    top.push([x,cy-th/2]); bot.push([x,cy+th/2]);
+  }
+  ctx.save(); ctx.beginPath(); ctx.moveTo(...top[0]); top.forEach(p=>ctx.lineTo(...p)); bot.reverse().forEach(p=>ctx.lineTo(...p)); ctx.closePath();
+  ctx.fillStyle="#d4161e"; ctx.fill(); ctx.lineJoin="round"; ctx.lineWidth=2; ctx.strokeStyle="#d4161e"; ctx.stroke(); ctx.restore();
 }
 function drawPhoto(ctx,img,c){
   ctx.save(); ctx.beginPath(); ctx.arc(c.x,c.y,L.R,0,Math.PI*2); ctx.closePath(); ctx.clip();
@@ -604,9 +630,18 @@ function saveImage(){ if(!lastBlob) return; const a=document.createElement("a");
 /* ================= photo cropper ================= */
 let crop=null;
 function pickFile(input){ return new Promise(res=>{ input.value=""; input.onchange=()=>res(input.files[0]||null); input.click(); }); }
+function chooseImageFile(title){
+  return new Promise(res=>{
+    const m=$("#srcModal"); $("#srcTitle").textContent=title||"Choose a photo from"; m.classList.add("on");
+    const go=async id=>{ m.classList.remove("on"); res(id?await pickFile($(id)):null); };
+    $("#srcPhotos").onclick=()=>go("#photoFile");   // Android photo picker
+    $("#srcFiles").onclick=()=>go("#photoFileAny"); // full file browser (Downloads etc.)
+    $("#srcCancel").onclick=()=>go(null);
+  });
+}
 async function pickAndCrop(){
-  const f=await pickFile($("#photoFile")); if(!f) return null;
-  const img=await loadImg(await fileToDataURL(f));
+  const f=await chooseImageFile(); if(!f) return null;
+  let img; try{ img=await loadImg(await fileToDataURL(f)); }catch(e){ toast("Couldn't open that file. Please choose a JPG or PNG picture.",4000); return null; }
   return new Promise(res=>{
     const cv=$("#cropCv"), ctx=cv.getContext("2d"), N=cv.width;
     crop={img,z:1,ox:0,oy:0}; $("#cropZoom").value=1;
@@ -667,7 +702,7 @@ async function renderAssets(){
     const el=document.createElement("div"); el.className="asset";
     el.innerHTML=`<img alt=""><span>${ASSET_LABELS[n]}${custom?' <small style="color:#3f7a1f">(custom)</small>':''}</span><button class="btn sm">Replace</button>${custom?'<button class="btn sm danger">Reset</button>':''}`;
     el.querySelector("img").src=assetImgs[n].src;
-    el.querySelector("button").onclick=async()=>{ const f=await pickFile($("#assetFile")); if(!f) return; const url=await fileToDataURL(f); try{ assetImgs[n]=await loadImg(url); await store.put("assets",url,n); toast("Updated"); renderAssets(); }catch(e){ toast("Couldn't read that image"); } };
+    el.querySelector("button").onclick=async()=>{ const f=await chooseImageFile("Choose the new image from"); if(!f) return; const url=await fileToDataURL(f); try{ assetImgs[n]=await loadImg(url); await store.put("assets",url,n); toast("Updated"); renderAssets(); }catch(e){ toast("Couldn't read that image"); } };
     const rb=el.querySelector(".danger"); if(rb) rb.onclick=async()=>{ await store.del("assets",n); assetImgs[n]=await loadImg(DEFAULT_ASSETS[n]); renderAssets(); };
     box.appendChild(el);
   }
