@@ -100,6 +100,10 @@ input[type=range]{width:100%;accent-color:var(--o)}
 <main>
 <!-- ============ TODAY ============ -->
 <section id="v-today" class="view on">
+  <div class="card" id="safeBanner" style="display:none;background:#fff6d8">
+    <div id="safeText" style="font-size:14px;margin-bottom:8px"></div>
+    <div class="bar"><button class="btn sm" id="protectBtn">Protect my dishes</button><button class="btn sm pri" id="bannerBackup">Download backup</button></div>
+  </div>
   <div class="card">
     <h2>Date</h2>
     <input type="date" id="date">
@@ -164,8 +168,19 @@ input[type=range]{width:100%;accent-color:var(--o)}
     </select>
   </div>
   <div class="card">
+    <h2>Activity log</h2>
+    <p class="hint" style="margin:0 0 6px">Records every dish added, changed or deleted, and anything that goes missing. If dishes disappear again, tap Copy log and paste it to Claude.</p>
+    <div id="logView" style="font:12.5px/1.45 ui-monospace,monospace;max-height:220px;overflow:auto;background:#f6f8f3;border-radius:8px;padding:8px;white-space:pre-wrap"></div>
+    <div class="bar" style="margin-top:8px"><button class="btn sm" id="copyLog">Copy log</button></div>
+  </div>
+  <div class="card">
+    <h2>Storage health</h2>
+    <div id="storageInfo" style="font-size:14px"></div>
+    <div class="bar" style="margin-top:8px"><button class="btn sm" id="protectBtn2">Protect my dishes</button></div>
+  </div>
+  <div class="card">
     <h2>Backup</h2>
-    <p class="hint" style="margin:0 0 8px">Your dishes and photos are stored only on this phone. Download a backup now and then. You can also use it to move everything to a new phone.</p>
+    <p class="hint" style="margin:0 0 8px">Your dishes and photos are stored on this phone, and phones sometimes clear stored website data. <b>Safety net:</b> tap Download backup, then upload the downloaded <b>library.json</b> to your GitHub repository, next to index.html. If the phone ever forgets your dishes, the app finds that file and brings everything back by itself. Do this again whenever you've added new dishes.</p>
     <div class="bar"><button class="btn sm" id="backupBtn">Download backup</button><button class="btn sm" id="restoreBtn">Restore backup</button></div>
     <input type="file" id="restoreFile" accept=".json,application/json" hidden>
   </div>
@@ -360,18 +375,36 @@ const $ = s => document.querySelector(s);
 const keyOf = n => (n||"").trim().replace(/\s+/g," ").toLowerCase();
 const tidy = n => (n||"").trim().replace(/\s+/g," ");
 function toast(msg, ms=2600){const t=$("#toast");t.textContent=msg;t.classList.add("on");clearTimeout(toast._t);toast._t=setTimeout(()=>t.classList.remove("on"),ms)}
-function ask(title,text,yes="OK"){return new Promise(res=>{$("#askTitle").textContent=title;$("#askText").textContent=text;$("#askYes").textContent=yes;const m=$("#askModal");m.classList.add("on");const done=v=>{m.classList.remove("on");$("#askYes").onclick=$("#askNo").onclick=null;res(v)};$("#askYes").onclick=()=>done(true);$("#askNo").onclick=()=>done(false)})}
+function ask(title,text,yes="OK",no="Cancel"){return new Promise(res=>{$("#askTitle").textContent=title;$("#askText").textContent=text;$("#askYes").textContent=yes;$("#askNo").textContent=no;const m=$("#askModal");m.classList.add("on");const done=v=>{m.classList.remove("on");$("#askYes").onclick=$("#askNo").onclick=null;res(v)};$("#askYes").onclick=()=>done(true);$("#askNo").onclick=()=>done(false)})}
 function loadImg(src){return new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=()=>rej(new Error("image failed"));i.src=src})}
 function fileToDataURL(f){return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(f)})}
 const ls = {get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}}, set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+
+/* ================= activity log ================= */
+function logEv(msg){ const l=ls.get("hbc_log",[])||[]; l.push([Date.now(),msg]); while(l.length>400) l.shift(); ls.set("hbc_log",l); }
+function rememberIds(){ ls.set("hbc_ids",[...dishes.values()].map(d=>[d.id,d.name,!!d.photo])); }
+
+/* ================= near-duplicate names ================= */
+// "Paneer Kadai", "paneer kadhai" and "Paneer Kadahi" all reduce to the same skeleton.
+const compact=s=>keyOf(s).replace(/[^a-z]/g,"").replace(/h/g,"").replace(/(.)\1+/g,"$1");
+function lev(a,b){ const m=a.length,n=b.length; if(!m) return n; if(!n) return m; let p=[...Array(n+1).keys()]; for(let i=1;i<=m;i++){ const c=[i]; for(let j=1;j<=n;j++) c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1)); p=c; } return p[n]; }
+function similarDish(name){
+  const k=keyOf(name); if(!k || dishes.has(k)) return null;
+  const c=compact(name), lim=Math.max(1,Math.floor(c.length/7)); let best=null,bd=1e9;
+  for(const d of dishes.values()){ const dc=compact(d.name); const dist=dc===c?0:lev(dc,c); if(dist<=lim && dist<bd){bd=dist;best=d} }
+  return best;
+}
 
 /* ================= storage (IndexedDB, with memory fallback) ================= */
 const store = {
   db:null, mem:{dishes:new Map(), assets:new Map()},
   async open(){
-    try{
-      this.db = await new Promise((res,rej)=>{const r=indexedDB.open("hbc-menu",1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore("dishes",{keyPath:"id"});d.createObjectStore("assets")};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-    }catch(e){ this.db=null; toast("Storage unavailable: changes won't be kept after closing."); }
+    for(let attempt=1; attempt<=3 && !this.db; attempt++){
+      try{
+        this.db = await new Promise((res,rej)=>{const r=indexedDB.open("hbc-menu",1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore("dishes",{keyPath:"id"});d.createObjectStore("assets")};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);r.onblocked=()=>rej(new Error("blocked"))});
+      }catch(e){ this.db=null; this.err=String(e&&e.message||e); await new Promise(r=>setTimeout(r,600)); }
+    }
+    if(!this.db) logEv("STORAGE FAILED TO OPEN: "+this.err);
     try{ navigator.storage && navigator.storage.persist && navigator.storage.persist(); }catch(e){}
   },
   _req(st,mode,fn){return new Promise((res,rej)=>{const t=this.db.transaction(st,mode);const r=fn(t.objectStore(st));t.oncomplete=()=>res(r&&r.result);t.onerror=()=>rej(t.error)})},
@@ -386,9 +419,23 @@ let dishes = new Map();       // id -> {id,name,photo,spice,popular}
 let assetImgs = {};           // name -> HTMLImageElement
 let lastBlob = null, lastFileName = "menu.jpg";
 
-async function loadDishes(){ dishes = new Map((await store.all("dishes")).map(d=>[d.id,d])); refreshDatalist(); }
+async function loadDishes(){ dishes = new Map((await store.all("dishes")).map(d=>[d.id,d])); sigs.clear(); dishes.forEach(d=>sigs.set(d.id,sigOf(d))); refreshDatalist(); }
 function refreshDatalist(){ const dl=$("#dishList"); dl.innerHTML=""; [...dishes.values()].sort((a,b)=>a.name.localeCompare(b.name)).forEach(d=>{const o=document.createElement("option");o.value=d.name;dl.appendChild(o)}); }
-async function saveDish(d){ d.id=keyOf(d.name); dishes.set(d.id,d); await store.put("dishes",d); refreshDatalist(); }
+const sigs=new Map(); // last-saved fingerprint of each dish
+const sigOf=d=>[d.name,d.spice||0,!!d.popular,d.photo?d.photo.length+":"+d.photo.slice(-40):""].join("|");
+async function saveDish(d,{quiet,why="restore"}={}){
+  d.id=keyOf(d.name); const sig=sigOf(d), changed=sigs.get(d.id)!==sig;
+  const prevSig=sigs.get(d.id);
+  dishes.set(d.id,d); refreshDatalist();
+  if(!changed) return;
+  await store.put("dishes",d); sigs.set(d.id,sig); rememberIds();
+  const tag=quiet?` (${why})`:"";
+  if(prevSig===undefined) logEv(`Added "${d.name}"${d.photo?" with photo":""}${tag}`);
+  else if(prevSig.split("|")[3]!==sig.split("|")[3]) logEv(`${d.photo?"Photo set":"Photo removed"} for "${d.name}"${tag}`);
+  else logEv(`Updated "${d.name}" (spice ${d.spice||0}${d.popular?", popular":""})${tag}`);
+  if(!quiet) markDirty();
+}
+function markDirty(){ ls.set("hbc_dirty",(ls.get("hbc_dirty",0)||0)+1); updateSafety(); }
 
 async function getAssetSrc(name){ const v = await store.get("assets",name); return v || DEFAULT_ASSETS[name]; }
 async function loadAssets(){ for(const n of Object.keys(DEFAULT_ASSETS)){ try{ assetImgs[n]=await loadImg(await getAssetSrc(n)); }catch(e){ assetImgs[n]=await loadImg(DEFAULT_ASSETS[n]); } } }
@@ -447,7 +494,13 @@ function updateRowStatus(row){
   let msg="";
   if(name && !d) msg="New dish: it will be added to your list (New badge switched on).";
   if(th && name && !(d&&d.photo)) msg="No photo yet. Tap 📷 to add one.";
-  w.textContent=msg; w.hidden=!msg;
+  const sim=name && !d ? similarDish(name) : null;
+  if(sim){
+    w.innerHTML=`Did you mean <b>${escapeHTML(sim.name)}</b>${sim.photo?" (has a photo)":""}? <button class="chip" style="margin-left:4px;color:#3f7a1f;border-color:#3f7a1f">Use it</button>`;
+    const use=e=>{ e.preventDefault(); inp.value=sim.name; inp.dispatchEvent(new Event("change")); };
+    const b=w.querySelector("button"); b.onpointerdown=use; b.onclick=use;   // pointerdown: act before the text box loses focus
+  } else w.textContent=msg;
+  w.hidden=!(sim||msg);
 }
 function readForm(){
   const m={date:$("#date").value, quote:$("#quote").value.trim(), stickers:{milk:$("#stMilk").checked,home:$("#stHome").checked,fresh:$("#stFresh").checked}};
@@ -606,6 +659,13 @@ async function generate(){
   const btn=$("#genBtn"); btn.classList.add("busy"); btn.disabled=true;
   try{
     // remember new dishes + their spice/popular settings
+    const sims=[...m.lunch,...m.dinner].filter(it=>it.name && !dishes.has(keyOf(it.name))).map(it=>[it,similarDish(it.name)]).filter(x=>x[1]);
+    if(sims.length){
+      const list=sims.map(([it,d])=>`"${it.name}" → "${d.name}"`).join(", ");
+      if(await ask("Check spelling",`These look like dishes you already have: ${list}. Use the saved names (and their photos)?`,"Use saved names","Keep as typed")){
+        sims.forEach(([it,d])=>{ it.name=d.name; it.isNew=false; }); fillForm({...m,day:todayISO()});
+      }
+    }
     for(const it of [...m.lunch,...m.dinner]){ if(!it.name) continue; const d=dishes.get(keyOf(it.name))||{name:it.name,photo:null}; d.spice=it.spice; d.popular=it.popular; if(!d.name) d.name=it.name; await saveDish(d); }
     saveDraft(); renderDishList();
     const {canvas,notes}=await renderMenu(m);
@@ -686,10 +746,15 @@ function editDish(d){
   $("#dmPhotoDel").onclick=()=>{ d.photo=null; setThumb(); };
   const m=$("#dishModal"); m.classList.add("on");
   $("#dmCancel").onclick=()=>m.classList.remove("on");
-  $("#dmDelete").onclick=async()=>{ if(!await ask("Delete dish?",`Remove "${d.name}" and its photo from your list?`,"Delete")) return; await store.del("dishes",oldId); dishes.delete(oldId); refreshDatalist(); renderDishList(); m.classList.remove("on"); };
+  $("#dmDelete").onclick=async()=>{ if(!await ask("Delete dish?",`Remove "${d.name}" and its photo from your list?`,"Delete")) return; await store.del("dishes",oldId); dishes.delete(oldId); sigs.delete(oldId); logEv(`Deleted "${d.name}"`); rememberIds(); markDirty(); refreshDatalist(); renderDishList(); m.classList.remove("on"); };
   $("#dmSave").onclick=async()=>{
     d.name=tidy($("#dmName").value); d.popular=$("#dmPop").checked; if(!d.name){toast("Enter a name");return}
-    if(oldId && oldId!==keyOf(d.name)){ await store.del("dishes",oldId); dishes.delete(oldId); }
+    const newId=keyOf(d.name), other=dishes.get(newId);
+    if(other && newId!==oldId){
+      if(!await ask("Name already used",`You already have "${other.name}"${other.photo?" with a photo":""}. Replace it with this one?`,"Replace","Go back")) return;
+      if(!d.photo && other.photo) d.photo=other.photo;   // never lose an existing photo
+    }
+    if(oldId && oldId!==newId){ await store.del("dishes",oldId); dishes.delete(oldId); sigs.delete(oldId); logEv(`Renamed "${oldId}" → "${d.name}"`); rememberIds(); }
     await saveDish(d); renderDishList(); document.querySelectorAll("#v-today .row").forEach(updateRowStatus); m.classList.remove("on"); toast("Saved");
   };
 }
@@ -710,25 +775,83 @@ async function renderAssets(){
 async function backup(){
   const assets={}; for(const n of Object.keys(DEFAULT_ASSETS)){ const v=await store.get("assets",n); if(v) assets[n]=v; }
   const data={app:"hbc-menu",version:1,saved:new Date().toISOString(),dishes:[...dishes.values()],assets,quotes:ls.get("hbc_quotes",null),last:ls.get("hbc_last",null)};
-  const blob=new Blob([JSON.stringify(data)],{type:"application/json"}); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=`hbc-menu-backup-${todayISO()}.json`; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
+  const blob=new Blob([JSON.stringify(data)],{type:"application/json"}); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="library.json"; ls.set("hbc_dirty",0); ls.set("hbc_lastBackup",new Date().toISOString()); setTimeout(updateSafety,300); toast("Saved library.json to Downloads. Upload it to GitHub to keep it safe.",5000); document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
 }
 async function restore(){
   const f=await pickFile($("#restoreFile")); if(!f) return;
   try{
     const data=JSON.parse(await f.text()); if(data.app!=="hbc-menu") throw new Error("not a menu backup");
     if(!await ask("Restore backup?",`This adds ${data.dishes.length} dishes (replacing ones with the same name) and restores your design images and quotes.`,"Restore")) return;
-    for(const d of data.dishes) await saveDish(d);
+    for(const d of data.dishes) await saveDish(d,{quiet:true});
     for(const [n,v] of Object.entries(data.assets||{})) await store.put("assets",v,n);
     if(data.quotes) ls.set("hbc_quotes",data.quotes);
     await loadAssets(); renderAssets(); renderDishList(); $("#quotesBox").value=quotes().join("\n"); toast("Backup restored");
   }catch(e){ toast("Couldn't restore: "+e.message,4000); }
 }
 
+/* ================= data safety ================= */
+let persisted=null;
+async function checkPersist(){ try{ persisted = navigator.storage&&navigator.storage.persisted ? await navigator.storage.persisted() : null; }catch(e){ persisted=null; } return persisted; }
+async function protect(){
+  try{ persisted = await navigator.storage.persist(); }catch(e){ persisted=false; }
+  toast(persisted ? "Protected: the browser won't clear your dishes to save space." : "The browser declined. Install the app on your home screen and open it from the icon, then try again. Keep library.json on GitHub as your safety net.", 6000);
+  updateSafety();
+}
+async function updateSafety(){
+  const dirty=ls.get("hbc_dirty",0)||0, last=ls.get("hbc_lastBackup",null);
+  const parts=[];
+  if(persisted===false) parts.push("⚠️ Your phone may clear saved dishes when it runs low on space.");
+  if(dirty>0) parts.push(`📝 ${dirty} dish change${dirty>1?"s":""} not backed up yet.`);
+  if(!store.db) parts.unshift("❌ The app can't save right now. Close it fully (swipe it away from recent apps) and reopen it before adding dishes or photos.");
+  const miss=(ls.get("hbc_missing",[])||[]).filter(([id])=>!dishes.has(id));
+  if(miss.length) parts.unshift(`❗ These dishes went missing: ${miss.map(g=>escapeHTML(g[1])).join(", ")}. Restore your latest backup in Settings, and please send me the Activity log.`);
+  $("#safeText").innerHTML=parts.join("<br>");
+  $("#safeBanner").style.display=parts.length?"":"none";
+  $("#protectBtn").style.display=persisted===false?"":"none";
+  $("#bannerBackup").style.display=dirty>0?"":"none";
+  let used="";
+  try{ const e=await navigator.storage.estimate(); used=`${(e.usage/1048576).toFixed(1)} MB used`; }catch(e){}
+  const photos=[...dishes.values()].filter(d=>d.photo).length;
+  $("#storageInfo").innerHTML=`
+    <div>Dishes saved: <b>${dishes.size}</b> (${photos} with photos)${used?" · "+used:""}</div>
+    <div>Protected from automatic clearing: <b>${persisted===true?"Yes ✓":persisted===false?"No":"Unknown"}</b></div>
+    <div>Last backup: <b>${last?new Date(last).toLocaleString():"never"}</b></div>
+    <div>Saved storage: <b>${store.db?"working":"NOT working: changes are lost when the app closes"}</b></div>
+    <div style="color:#6b7a62;font-size:12.5px;margin-top:4px">App address: ${escapeHTML(location.origin+location.pathname)}<br>Dishes are saved only for this exact address in this browser. Always open the app the same way: from the home-screen icon.</div>`;
+  $("#protectBtn2").style.display=persisted===true?"none":"";
+  const log=(ls.get("hbc_log",[])||[]).slice(-80).reverse();
+  $("#logView").textContent=log.length?log.map(([t,m])=>new Date(t).toLocaleString("en-IN",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})+"  "+m).join("\n"):"Nothing yet.";
+}
+async function autoRestoreFromLibrary(){
+  // If library.json sits next to index.html (uploaded to GitHub), bring back any dishes this phone has forgotten.
+  if(!/^https?:/.test(location.protocol)) return 0;
+  try{
+    const r=await fetch("library.json",{cache:"no-cache"}); if(!r.ok) return 0;
+    const data=await r.json(); if(data.app!=="hbc-menu") return 0;
+    let added=0;
+    for(const d of data.dishes||[]){ const k=keyOf(d.name); const cur=dishes.get(k); if(!cur || (!cur.photo && d.photo)){ await saveDish({...(cur||{}),...d,photo:(cur&&cur.photo)||d.photo},{quiet:true}); added++; } }
+    for(const [n,v] of Object.entries(data.assets||{})){ if(!(await store.get("assets",n))) await store.put("assets",v,n); }
+    if(data.quotes && !ls.get("hbc_quotes",null)) ls.set("hbc_quotes",data.quotes);
+    if(added && !ls.get("hbc_lastBackup",null) && data.saved) ls.set("hbc_lastBackup",data.saved);
+    return added;
+  }catch(e){ return 0; }
+}
+
 /* ================= init ================= */
 async function init(){
   await store.open();
   await loadDishes();
-  if(!dishes.size && !ls.get("hbc_seeded",false)){ for(const d of SEED_DISHES) await saveDish({...d}); ls.set("hbc_seeded",true); }
+  const before=ls.get("hbc_ids",null);
+  if(before && store.db){
+    const gone=before.filter(([id])=>!dishes.has(id));
+    if(gone.length){ logEv(`MISSING since last time (${gone.length}): ${gone.map(g=>g[1]+(g[2]?" [photo]":"")).join(", ")}`); ls.set("hbc_missing",gone); }
+  }
+  const restored=await autoRestoreFromLibrary();
+  logEv(`Opened app: ${dishes.size} dishes, ${[...dishes.values()].filter(d=>d.photo).length} photos${restored?`, ${restored} brought back from library.json`:""}`);
+  if(store.db) rememberIds();
+  if(!dishes.size && !ls.get("hbc_seeded",false)){ for(const d of SEED_DISHES) await saveDish({...d},{quiet:true,why:"starter"}); ls.set("hbc_seeded",true); }
+  if(restored) setTimeout(()=>toast(`Brought back ${restored} dish${restored>1?"es":""} from library.json`,5000),800);
+  await checkPersist();
   await loadAssets();
   buildRows();
   fillForm(ls.get("hbc_last",SEED_MENU));
@@ -747,7 +870,10 @@ async function init(){
   const qf=$("#qFont"); for(const [k,v] of Object.entries(QUOTE_FONTS)){ const o=document.createElement("option"); o.value=k; o.textContent=v.label; qf.appendChild(o); }
   qf.value=ls.get("hbc_qfont","courgette"); qf.onchange=e=>{ ls.set("hbc_qfont",e.target.value); toast("Quote font saved"); };
   $("#quote").style.fontFamily=F.quote; qf.addEventListener("change",()=>$("#quote").style.fontFamily=F.quote);
-  $("#backupBtn").onclick=backup; $("#restoreBtn").onclick=restore;
+  $("#copyLog").onclick=async()=>{ const txt=(ls.get("hbc_log",[])||[]).map(([t,m])=>new Date(t).toISOString()+"  "+m).join("\n")+`\n\n${navigator.userAgent}\nDishes now: ${dishes.size}`; try{ await navigator.clipboard.writeText(txt); toast("Log copied. Paste it into your chat with Claude."); }catch(e){ toast("Couldn't copy. Take a screenshot of the log instead."); } };
+  document.querySelector('nav button[data-v=settings]').addEventListener("click",updateSafety);
+  $("#backupBtn").onclick=backup; $("#bannerBackup").onclick=backup; $("#protectBtn").onclick=protect; $("#protectBtn2").onclick=protect;
+  updateSafety(); $("#restoreBtn").onclick=restore;
   renderAssets();
   if("serviceWorker" in navigator && location.protocol==="https:") navigator.serviceWorker.register("sw.js").catch(()=>{});
 }
