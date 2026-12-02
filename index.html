@@ -137,6 +137,11 @@ input[type=range]{width:100%;accent-color:var(--o)}
 <!-- ============ DISHES ============ -->
 <section id="v-dishes" class="view">
   <div class="card">
+    <h2>Sync between phones</h2>
+    <div class="bar"><button class="btn sm grn" id="pushBtn">⬆ Save to cloud</button><button class="btn sm" id="pullBtn">⬇ Get from cloud</button></div>
+    <p class="hint" id="syncStatus"></p>
+  </div>
+  <div class="card">
     <div class="bar"><input type="search" id="dishSearch" placeholder="Search dishes" style="flex:2"><button class="btn pri sm" id="addDish">+ Add dish</button></div>
   </div>
   <div class="card"><div id="dishListView"></div></div>
@@ -166,6 +171,15 @@ input[type=range]{width:100%;accent-color:var(--o)}
       <option value="1">High (2828 × 4000)</option>
       <option value="0.5">Small (1414 × 2000)</option>
     </select>
+  </div>
+  <div class="card">
+    <h2>Cloud sync (GitHub)</h2>
+    <p class="hint" style="margin:0 0 6px">Keeps your dishes, photos, quotes and design images in <b>library.json</b> in your GitHub repository, so every phone with the same key sees the same list. Set this up once on each phone.</p>
+    <label class="f">GitHub user name</label><input type="text" id="ghOwner" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label class="f">Repository name</label><input type="text" id="ghRepo" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label class="f">Access key (fine-grained token)</label><input type="password" id="ghToken" autocomplete="off" placeholder="github_pat_..." spellcheck="false">
+    <label class="sw" style="margin-top:6px"><span>Sync automatically<br><small style="color:#6b7a62">Gets the latest list when the app opens, and saves a few seconds after every change</small></span><input type="checkbox" id="ghAuto" checked></label>
+    <div class="bar" style="margin-top:8px"><button class="btn sm pri" id="ghSave">Save and test</button><button class="btn sm danger" id="ghForget">Remove key</button></div>
   </div>
   <div class="card">
     <h2>Activity log</h2>
@@ -423,19 +437,24 @@ async function loadDishes(){ dishes = new Map((await store.all("dishes")).map(d=
 function refreshDatalist(){ const dl=$("#dishList"); dl.innerHTML=""; [...dishes.values()].sort((a,b)=>a.name.localeCompare(b.name)).forEach(d=>{const o=document.createElement("option");o.value=d.name;dl.appendChild(o)}); }
 const sigs=new Map(); // last-saved fingerprint of each dish
 const sigOf=d=>[d.name,d.spice||0,!!d.popular,d.photo?d.photo.length+":"+d.photo.slice(-40):""].join("|");
-async function saveDish(d,{quiet,why="restore"}={}){
+async function saveDish(d,{quiet,why="restore",keepTime}={}){
   d.id=keyOf(d.name); const sig=sigOf(d), changed=sigs.get(d.id)!==sig;
   const prevSig=sigs.get(d.id);
   dishes.set(d.id,d); refreshDatalist();
-  if(!changed) return;
+  if(!changed) return false;
+  if(!keepTime) d.updatedAt=Date.now();
+  const tomb=ls.get("hbc_tomb",{})||{}; if(tomb[d.id] && (d.updatedAt||0)>=tomb[d.id]){ delete tomb[d.id]; ls.set("hbc_tomb",tomb); }
   await store.put("dishes",d); sigs.set(d.id,sig); rememberIds();
   const tag=quiet?` (${why})`:"";
   if(prevSig===undefined) logEv(`Added "${d.name}"${d.photo?" with photo":""}${tag}`);
   else if(prevSig.split("|")[3]!==sig.split("|")[3]) logEv(`${d.photo?"Photo set":"Photo removed"} for "${d.name}"${tag}`);
   else logEv(`Updated "${d.name}" (spice ${d.spice||0}${d.popular?", popular":""})${tag}`);
   if(!quiet) markDirty();
+  return true;
 }
-function markDirty(){ ls.set("hbc_dirty",(ls.get("hbc_dirty",0)||0)+1); updateSafety(); }
+function markDirty(){ ls.set("hbc_dirty",(ls.get("hbc_dirty",0)||0)+1); updateSafety(); scheduleAutoPush(); }
+function addTomb(id){ const t=ls.get("hbc_tomb",{})||{}; t[id]=Date.now(); ls.set("hbc_tomb",t); }
+function touchAsset(n){ const t=ls.get("hbc_assetT",{})||{}; t[n]=Date.now(); ls.set("hbc_assetT",t); }
 
 async function getAssetSrc(name){ const v = await store.get("assets",name); return v || DEFAULT_ASSETS[name]; }
 async function loadAssets(){ for(const n of Object.keys(DEFAULT_ASSETS)){ try{ assetImgs[n]=await loadImg(await getAssetSrc(n)); }catch(e){ assetImgs[n]=await loadImg(DEFAULT_ASSETS[n]); } } }
@@ -746,7 +765,7 @@ function editDish(d){
   $("#dmPhotoDel").onclick=()=>{ d.photo=null; setThumb(); };
   const m=$("#dishModal"); m.classList.add("on");
   $("#dmCancel").onclick=()=>m.classList.remove("on");
-  $("#dmDelete").onclick=async()=>{ if(!await ask("Delete dish?",`Remove "${d.name}" and its photo from your list?`,"Delete")) return; await store.del("dishes",oldId); dishes.delete(oldId); sigs.delete(oldId); logEv(`Deleted "${d.name}"`); rememberIds(); markDirty(); refreshDatalist(); renderDishList(); m.classList.remove("on"); };
+  $("#dmDelete").onclick=async()=>{ if(!await ask("Delete dish?",`Remove "${d.name}" and its photo from your list?`,"Delete")) return; await store.del("dishes",oldId); dishes.delete(oldId); sigs.delete(oldId); addTomb(oldId); logEv(`Deleted "${d.name}"`); rememberIds(); markDirty(); refreshDatalist(); renderDishList(); m.classList.remove("on"); };
   $("#dmSave").onclick=async()=>{
     d.name=tidy($("#dmName").value); d.popular=$("#dmPop").checked; if(!d.name){toast("Enter a name");return}
     const newId=keyOf(d.name), other=dishes.get(newId);
@@ -754,7 +773,7 @@ function editDish(d){
       if(!await ask("Name already used",`You already have "${other.name}"${other.photo?" with a photo":""}. Replace it with this one?`,"Replace","Go back")) return;
       if(!d.photo && other.photo) d.photo=other.photo;   // never lose an existing photo
     }
-    if(oldId && oldId!==newId){ await store.del("dishes",oldId); dishes.delete(oldId); sigs.delete(oldId); logEv(`Renamed "${oldId}" → "${d.name}"`); rememberIds(); }
+    if(oldId && oldId!==newId){ await store.del("dishes",oldId); dishes.delete(oldId); sigs.delete(oldId); addTomb(oldId); logEv(`Renamed "${oldId}" → "${d.name}"`); rememberIds(); }
     await saveDish(d); renderDishList(); document.querySelectorAll("#v-today .row").forEach(updateRowStatus); m.classList.remove("on"); toast("Saved");
   };
 }
@@ -767,14 +786,14 @@ async function renderAssets(){
     const el=document.createElement("div"); el.className="asset";
     el.innerHTML=`<img alt=""><span>${ASSET_LABELS[n]}${custom?' <small style="color:#3f7a1f">(custom)</small>':''}</span><button class="btn sm">Replace</button>${custom?'<button class="btn sm danger">Reset</button>':''}`;
     el.querySelector("img").src=assetImgs[n].src;
-    el.querySelector("button").onclick=async()=>{ const f=await chooseImageFile("Choose the new image from"); if(!f) return; const url=await fileToDataURL(f); try{ assetImgs[n]=await loadImg(url); await store.put("assets",url,n); toast("Updated"); renderAssets(); }catch(e){ toast("Couldn't read that image"); } };
-    const rb=el.querySelector(".danger"); if(rb) rb.onclick=async()=>{ await store.del("assets",n); assetImgs[n]=await loadImg(DEFAULT_ASSETS[n]); renderAssets(); };
+    el.querySelector("button").onclick=async()=>{ const f=await chooseImageFile("Choose the new image from"); if(!f) return; const url=await fileToDataURL(f); try{ assetImgs[n]=await loadImg(url); await store.put("assets",url,n); touchAsset(n); markDirty(); toast("Updated"); renderAssets(); }catch(e){ toast("Couldn't read that image"); } };
+    const rb=el.querySelector(".danger"); if(rb) rb.onclick=async()=>{ await store.del("assets",n); touchAsset(n); markDirty(); assetImgs[n]=await loadImg(DEFAULT_ASSETS[n]); renderAssets(); };
     box.appendChild(el);
   }
 }
 async function backup(){
   const assets={}; for(const n of Object.keys(DEFAULT_ASSETS)){ const v=await store.get("assets",n); if(v) assets[n]=v; }
-  const data={app:"hbc-menu",version:1,saved:new Date().toISOString(),dishes:[...dishes.values()],assets,quotes:ls.get("hbc_quotes",null),last:ls.get("hbc_last",null)};
+  const data=await buildPayload();
   const blob=new Blob([JSON.stringify(data)],{type:"application/json"}); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="library.json"; ls.set("hbc_dirty",0); ls.set("hbc_lastBackup",new Date().toISOString()); setTimeout(updateSafety,300); toast("Saved library.json to Downloads. Upload it to GitHub to keep it safe.",5000); document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
 }
 async function restore(){
@@ -782,10 +801,8 @@ async function restore(){
   try{
     const data=JSON.parse(await f.text()); if(data.app!=="hbc-menu") throw new Error("not a menu backup");
     if(!await ask("Restore backup?",`This adds ${data.dishes.length} dishes (replacing ones with the same name) and restores your design images and quotes.`,"Restore")) return;
-    for(const d of data.dishes) await saveDish(d,{quiet:true});
-    for(const [n,v] of Object.entries(data.assets||{})) await store.put("assets",v,n);
-    if(data.quotes) ls.set("hbc_quotes",data.quotes);
-    await loadAssets(); renderAssets(); renderDishList(); $("#quotesBox").value=quotes().join("\n"); toast("Backup restored");
+    const r=await mergeData(data); logEv(`Restored backup file: ${r.added} new, ${r.updated} updated`);
+    refreshAllViews(); toast(`Backup restored: ${r.added} new, ${r.updated} updated`); scheduleAutoPush();
   }catch(e){ toast("Couldn't restore: "+e.message,4000); }
 }
 
@@ -808,7 +825,7 @@ async function updateSafety(){
   $("#safeText").innerHTML=parts.join("<br>");
   $("#safeBanner").style.display=parts.length?"":"none";
   $("#protectBtn").style.display=persisted===false?"":"none";
-  $("#bannerBackup").style.display=dirty>0?"":"none";
+  $("#bannerBackup").style.display=dirty>0?"":"none"; $("#bannerBackup").textContent=ghCfg()?"Save to cloud":"Download backup";
   let used="";
   try{ const e=await navigator.storage.estimate(); used=`${(e.usage/1048576).toFixed(1)} MB used`; }catch(e){}
   const photos=[...dishes.values()].filter(d=>d.photo).length;
@@ -822,19 +839,149 @@ async function updateSafety(){
   const log=(ls.get("hbc_log",[])||[]).slice(-80).reverse();
   $("#logView").textContent=log.length?log.map(([t,m])=>new Date(t).toLocaleString("en-IN",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})+"  "+m).join("\n"):"Nothing yet.";
 }
+async function buildPayload(){
+  const assets={}; for(const n of Object.keys(DEFAULT_ASSETS)){ const v=await store.get("assets",n); if(v) assets[n]=v; }
+  return {app:"hbc-menu",version:2,saved:new Date().toISOString(),dishes:[...dishes.values()],deleted:ls.get("hbc_tomb",{})||{},
+    assets,assetT:ls.get("hbc_assetT",{})||{},quotes:ls.get("hbc_quotes",null),quotesT:ls.get("hbc_quotesT",0)||0};
+}
+// Combines another copy of the library (cloud or backup) with this phone's. The newest change to each dish wins;
+// dishes deleted on one phone are deleted on the other. Nothing here counts as a new local change.
+async function mergeData(data,{fillOnly}={}){
+  const res={added:0,updated:0,removed:0};
+  const why=fillOnly?"restore":"sync", rdel=data.deleted||{}, tomb=ls.get("hbc_tomb",{})||{};
+  if(fillOnly){  // safety-net mode: only bring back dishes or photos this phone is missing
+    for(const rd of data.dishes||[]){ if(!rd||!rd.name) continue; const id=keyOf(rd.name), ld=dishes.get(id);
+      if(tomb[id] || rdel[id]) continue;
+      if(!ld){ await saveDish({...rd},{quiet:true,why,keepTime:true}); res.added++; }
+      else if(!ld.photo && rd.photo){ await saveDish({...ld,photo:rd.photo},{quiet:true,why,keepTime:true}); res.updated++; } }
+    for(const [n,v] of Object.entries(data.assets||{})){ if(!(await store.get("assets",n))&&!(ls.get("hbc_assetT",{})||{})[n]){ await store.put("assets",v,n); try{assetImgs[n]=await loadImg(v)}catch(e){} } }
+    if(data.quotes && !ls.get("hbc_quotes",null) && !ls.get("hbc_quotesT",0)) ls.set("hbc_quotes",data.quotes);
+    rememberIds(); refreshDatalist(); return res;
+  }
+  for(const rd of data.dishes||[]){
+    if(!rd||!rd.name) continue;
+    const id=keyOf(rd.name), ld=dishes.get(id), rt=rd.updatedAt||0, lt=ld?(ld.updatedAt||0):0;
+    if(tomb[id] && tomb[id]>=rt) continue;            // deleted on this phone after that version
+    if(rdel[id] && rdel[id]>=rt) continue;            // deleted on the other phone too
+    if(!ld){ if(await saveDish({...rd},{quiet:true,why,keepTime:true})) res.added++; }
+    // Same time only happens for dishes saved before sync existed (time 0): then the other copy wins,
+    // unless it would remove a photo this phone has.
+    else if(rt>lt || (rt===lt && !(ld.photo && !rd.photo))){ if(await saveDish({...ld,...rd},{quiet:true,why,keepTime:true})) res.updated++; }
+  }
+  for(const [id,ts] of Object.entries(rdel)){
+    const ld=dishes.get(id);
+    if(ld && (ld.updatedAt||0)<ts){ await store.del("dishes",id); dishes.delete(id); sigs.delete(id); logEv(`Deleted "${ld.name}" (${why})`); res.removed++; }
+    if(!tomb[id] || tomb[id]<ts) tomb[id]=ts;
+  }
+  ls.set("hbc_tomb",tomb);
+  const lat=ls.get("hbc_assetT",{})||{}, rat=data.assetT||{};
+  for(const n of Object.keys(DEFAULT_ASSETS)){
+    const rt=rat[n]||0, lt=lat[n]||0, rv=(data.assets||{})[n];
+    if(rt>lt || (!rt && !lt && rv && !(await store.get("assets",n)))){
+      if(rv){ await store.put("assets",rv,n); try{ assetImgs[n]=await loadImg(rv); }catch(e){} }
+      else { await store.del("assets",n); assetImgs[n]=await loadImg(DEFAULT_ASSETS[n]); }
+      lat[n]=rt; res.updated++;
+    }
+  }
+  ls.set("hbc_assetT",lat);
+  const rq=data.quotesT||0, lq=ls.get("hbc_quotesT",0)||0;
+  if(rq>lq || (!rq && !lq && data.quotes && !ls.get("hbc_quotes",null))){ ls.set("hbc_quotes",data.quotes||null); ls.set("hbc_quotesT",rq); }
+  rememberIds(); refreshDatalist();
+  return res;
+}
+function refreshAllViews(){
+  renderDishList(); document.querySelectorAll("#v-today .row").forEach(updateRowStatus);
+  $("#quotesBox").value=quotes().join("\n"); renderAssets(); updateSafety();
+}
 async function autoRestoreFromLibrary(){
-  // If library.json sits next to index.html (uploaded to GitHub), bring back any dishes this phone has forgotten.
+  // Safety net that needs no key: library.json published next to index.html brings back anything this phone forgot.
   if(!/^https?:/.test(location.protocol)) return 0;
   try{
     const r=await fetch("library.json",{cache:"no-cache"}); if(!r.ok) return 0;
     const data=await r.json(); if(data.app!=="hbc-menu") return 0;
-    let added=0;
-    for(const d of data.dishes||[]){ const k=keyOf(d.name); const cur=dishes.get(k); if(!cur || (!cur.photo && d.photo)){ await saveDish({...(cur||{}),...d,photo:(cur&&cur.photo)||d.photo},{quiet:true}); added++; } }
-    for(const [n,v] of Object.entries(data.assets||{})){ if(!(await store.get("assets",n))) await store.put("assets",v,n); }
-    if(data.quotes && !ls.get("hbc_quotes",null)) ls.set("hbc_quotes",data.quotes);
-    if(added && !ls.get("hbc_lastBackup",null) && data.saved) ls.set("hbc_lastBackup",data.saved);
-    return added;
+    const res=await mergeData(data,{fillOnly:true}); return res.added+res.updated;
   }catch(e){ return 0; }
+}
+
+/* ================= cloud sync through the GitHub API ================= */
+const GH_API=window.__GH_API||"https://api.github.com";
+const GH_FILE="library.json";
+function ghDefaults(){ const h=location.hostname; return h.endsWith(".github.io")?{owner:h.split(".")[0],repo:location.pathname.split("/").filter(Boolean)[0]||""}:{owner:"",repo:""}; }
+function ghCfg(){ const c=ls.get("hbc_gh",null); return c&&c.token&&c.owner&&c.repo?c:null; }
+function b64utf8(str){ const u=new TextEncoder().encode(str); let s=""; for(let i=0;i<u.length;i+=32768) s+=String.fromCharCode.apply(null,u.subarray(i,i+32768)); return btoa(s); }
+const repoURL=c=>`${GH_API}/repos/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}`;
+async function ghFetch(c,opt={}){
+  return fetch(`${repoURL(c)}/contents/${GH_FILE}`,{cache:"no-store",...opt,headers:{Authorization:`Bearer ${c.token}`,"X-GitHub-Api-Version":"2022-11-28",...(opt.headers||{})}});
+}
+function ghError(r){
+  const m={401:"GitHub didn't accept the access key. It may be mistyped or expired.",403:"The access key isn't allowed to change this repository. It needs Contents: Read and write.",404:"Repository not found. Check the user name, the repository name, and that the key includes this repository."}[r.status];
+  return new Error(m||`GitHub error ${r.status}`);
+}
+async function cloudGet(c){
+  const meta=await ghFetch(c,{headers:{Accept:"application/vnd.github+json"}});
+  if(meta.status===404){ const repo=await fetch(repoURL(c),{cache:"no-store",headers:{Authorization:`Bearer ${c.token}`}}); if(!repo.ok) throw ghError(repo); return {sha:null,data:null}; }
+  if(!meta.ok) throw ghError(meta);
+  const sha=(await meta.json()).sha;
+  const raw=await ghFetch(c,{headers:{Accept:"application/vnd.github.raw+json"}});
+  if(!raw.ok) throw ghError(raw);
+  return {sha,data:await raw.json()};
+}
+let syncBusy=false;
+function setSyncStatus(t){ $("#syncStatus").textContent=t; }
+async function cloudPull({silent}={}){
+  const c=ghCfg(); if(!c){ if(!silent) needSetup(); return; }
+  if(syncBusy) return; syncBusy=true; setSyncStatus("Getting the latest list…");
+  try{
+    const {data}=await cloudGet(c);
+    if(!data){ setSyncStatus("Nothing in the cloud yet. Tap Save to cloud on the phone that has your dishes."); if(!silent) toast("Nothing saved in the cloud yet"); return; }
+    const r=await mergeData(data); ls.set("hbc_lastSync",Date.now());
+    const msg=r.added||r.updated||r.removed?`${r.added} new, ${r.updated} updated, ${r.removed} removed`:"already up to date";
+    logEv(`Got from cloud: ${msg}`); refreshAllViews(); setSyncStatus(syncLine());
+    if(!silent || r.added||r.updated||r.removed) toast("Got from cloud: "+msg);
+  }catch(e){ setSyncStatus("Couldn't get from cloud: "+e.message); logEv("Get from cloud failed: "+e.message); if(!silent) toast(e.message,6000); }
+  finally{ syncBusy=false; }
+}
+async function cloudPush({silent}={}){
+  const c=ghCfg(); if(!c){ if(!silent) needSetup(); return false; }
+  if(syncBusy){ scheduleAutoPush(); return false; } syncBusy=true; setSyncStatus("Saving to cloud…");
+  try{
+    for(let attempt=0; attempt<3; attempt++){
+      const {sha,data}=await cloudGet(c);
+      if(data) await mergeData(data);                         // never overwrite the other phone's changes
+      const payload=await buildPayload();
+      const body={message:`Menu Maker sync: ${payload.dishes.length} dishes`,content:b64utf8(JSON.stringify(payload))}; if(sha) body.sha=sha;
+      const r=await ghFetch(c,{method:"PUT",headers:{Accept:"application/vnd.github+json","Content-Type":"application/json"},body:JSON.stringify(body)});
+      if(r.ok){
+        ls.set("hbc_dirty",0); ls.set("hbc_lastBackup",new Date().toISOString()); ls.set("hbc_lastSync",Date.now());
+        logEv(`Saved to cloud: ${payload.dishes.length} dishes`); refreshAllViews(); setSyncStatus(syncLine());
+        if(!silent) toast(`Saved ${payload.dishes.length} dishes to the cloud`); return true;
+      }
+      if(r.status!==409 && r.status!==422) throw ghError(r);  // 409/422: the other phone saved at the same moment, so try again
+    }
+    throw new Error("GitHub was busy. Please try again.");
+  }catch(e){ setSyncStatus("Couldn't save to cloud: "+e.message); logEv("Save to cloud failed: "+e.message); if(!silent) toast(e.message,6000); return false; }
+  finally{ syncBusy=false; }
+}
+let pushTimer=null;
+function scheduleAutoPush(){ const c=ghCfg(); if(!c||!c.auto) return; clearTimeout(pushTimer); pushTimer=setTimeout(()=>cloudPush({silent:true}),4000); }
+function syncLine(){ const c=ghCfg(); if(!c) return "Not set up yet. Add your GitHub access key in Settings → Cloud sync."; const t=ls.get("hbc_lastSync",0); return `${c.auto?"Syncing automatically. ":""}Last synced: ${t?new Date(t).toLocaleString("en-IN",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):"never"}`; }
+function needSetup(){ toast("First add your GitHub access key in Settings → Cloud sync",5000); document.querySelector('nav button[data-v=settings]').click(); setTimeout(()=>$("#ghToken").scrollIntoView({behavior:"smooth",block:"center"}),150); }
+function initSyncUI(){
+  const c=ls.get("hbc_gh",null)||{}, d=ghDefaults();
+  $("#ghOwner").value=c.owner||d.owner; $("#ghRepo").value=c.repo||d.repo; $("#ghToken").value=c.token||""; $("#ghAuto").checked=c.auto!==false;
+  $("#ghSave").onclick=async()=>{
+    const n={owner:$("#ghOwner").value.trim(),repo:$("#ghRepo").value.trim(),token:$("#ghToken").value.trim(),auto:$("#ghAuto").checked};
+    if(!n.owner||!n.repo||!n.token){ toast("Fill in all three boxes"); return; }
+    ls.set("hbc_gh",n); toast("Testing the connection…");
+    try{ const {data}=await cloudGet(n); logEv("Cloud sync set up");
+      if(data) await cloudPull(); else await cloudPush();
+    }catch(e){ toast(e.message,6000); }
+    setSyncStatus(syncLine());
+  };
+  $("#ghAuto").onchange=()=>{ const c=ls.get("hbc_gh",null); if(c){ c.auto=$("#ghAuto").checked; ls.set("hbc_gh",c); setSyncStatus(syncLine()); } };
+  $("#ghForget").onclick=async()=>{ if(!await ask("Remove the key?","This phone will stop syncing. Your dishes stay on the phone and in the cloud.","Remove")) return; const c=ls.get("hbc_gh",{})||{}; delete c.token; ls.set("hbc_gh",c); $("#ghToken").value=""; setSyncStatus(syncLine()); };
+  $("#pushBtn").onclick=()=>cloudPush(); $("#pullBtn").onclick=()=>cloudPull();
+  setSyncStatus(syncLine());
 }
 
 /* ================= init ================= */
@@ -849,7 +996,7 @@ async function init(){
   const restored=await autoRestoreFromLibrary();
   logEv(`Opened app: ${dishes.size} dishes, ${[...dishes.values()].filter(d=>d.photo).length} photos${restored?`, ${restored} brought back from library.json`:""}`);
   if(store.db) rememberIds();
-  if(!dishes.size && !ls.get("hbc_seeded",false)){ for(const d of SEED_DISHES) await saveDish({...d},{quiet:true,why:"starter"}); ls.set("hbc_seeded",true); }
+  if(!dishes.size && !ls.get("hbc_seeded",false)){ for(const d of SEED_DISHES) await saveDish({...d,updatedAt:0},{quiet:true,why:"starter",keepTime:true}); ls.set("hbc_seeded",true); }
   if(restored) setTimeout(()=>toast(`Brought back ${restored} dish${restored>1?"es":""} from library.json`,5000),800);
   await checkPersist();
   await loadAssets();
@@ -864,17 +1011,18 @@ async function init(){
   document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{ document.querySelectorAll("nav button").forEach(x=>x.classList.toggle("on",x===b)); document.querySelectorAll(".view").forEach(v=>v.classList.toggle("on",v.id==="v-"+b.dataset.v)); $("#genBar").style.display=b.dataset.v==="today"?"":"none"; window.scrollTo(0,0); });
   $("#dishSearch").oninput=renderDishList; $("#addDish").onclick=()=>editDish(null); renderDishList();
   $("#quotesBox").value=quotes().join("\n");
-  $("#saveQuotes").onclick=()=>{ const q=$("#quotesBox").value.split("\n").map(s=>s.trim()).filter(Boolean); ls.set("hbc_quotes",q); toast(`Saved ${q.length} quotes`); };
-  $("#resetQuotes").onclick=()=>{ ls.set("hbc_quotes",null); $("#quotesBox").value=DEFAULT_QUOTES.join("\n"); toast("Default quotes restored"); };
+  $("#saveQuotes").onclick=()=>{ const q=$("#quotesBox").value.split("\n").map(s=>s.trim()).filter(Boolean); ls.set("hbc_quotes",q); ls.set("hbc_quotesT",Date.now()); markDirty(); toast(`Saved ${q.length} quotes`); };
+  $("#resetQuotes").onclick=()=>{ ls.set("hbc_quotes",null); ls.set("hbc_quotesT",Date.now()); markDirty(); $("#quotesBox").value=DEFAULT_QUOTES.join("\n"); toast("Default quotes restored"); };
   $("#outSize").value=String(ls.get("hbc_scale",0.75)); $("#outSize").onchange=e=>ls.set("hbc_scale",parseFloat(e.target.value));
   const qf=$("#qFont"); for(const [k,v] of Object.entries(QUOTE_FONTS)){ const o=document.createElement("option"); o.value=k; o.textContent=v.label; qf.appendChild(o); }
   qf.value=ls.get("hbc_qfont","courgette"); qf.onchange=e=>{ ls.set("hbc_qfont",e.target.value); toast("Quote font saved"); };
   $("#quote").style.fontFamily=F.quote; qf.addEventListener("change",()=>$("#quote").style.fontFamily=F.quote);
   $("#copyLog").onclick=async()=>{ const txt=(ls.get("hbc_log",[])||[]).map(([t,m])=>new Date(t).toISOString()+"  "+m).join("\n")+`\n\n${navigator.userAgent}\nDishes now: ${dishes.size}`; try{ await navigator.clipboard.writeText(txt); toast("Log copied. Paste it into your chat with Claude."); }catch(e){ toast("Couldn't copy. Take a screenshot of the log instead."); } };
   document.querySelector('nav button[data-v=settings]').addEventListener("click",updateSafety);
-  $("#backupBtn").onclick=backup; $("#bannerBackup").onclick=backup; $("#protectBtn").onclick=protect; $("#protectBtn2").onclick=protect;
+  $("#backupBtn").onclick=backup; $("#bannerBackup").onclick=()=>ghCfg()?cloudPush():backup(); $("#protectBtn").onclick=protect; $("#protectBtn2").onclick=protect;
   updateSafety(); $("#restoreBtn").onclick=restore;
-  renderAssets();
+  renderAssets(); initSyncUI();
+  const gc=ghCfg(); if(gc&&gc.auto) cloudPull({silent:true}).then(()=>{ if((ls.get("hbc_dirty",0)||0)>0) scheduleAutoPush(); });
   if("serviceWorker" in navigator && location.protocol==="https:") navigator.serviceWorker.register("sw.js").catch(()=>{});
 }
 window.__hbc={renderMenu,readForm,fillForm,generate,get lastBlob(){return lastBlob}};
